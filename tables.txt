@@ -1,0 +1,177 @@
+
+===tables found on page: https://www.geeksforgeeks.org/python/python-built-in-functions===
+
+Table #1:
+  Row 1: Function Name: Python abs() Function|Description: Return the absolute value of a number
+  Row 2: Function Name: Python aiter() Function|Description: It takes an asynchronous iterable as an argument and returns an asynchronous iterator for that iterable
+  Row 3: Function Name: Python all() Function|Description: Return true if all the elements of a given iterable( List, Dictionary, Tuple, set, etc) are True else it returns False
+  Row 4: Function Name: Python any() Function|Description: Returns true if any of the elements of a given iterable( List, Dictionary, Tuple, set, etc) are True else it returns False
+  Row 5: Function Name: Python anext() Function|Description: used for getting the next item from an asynchronous iterator
+  Row 6: Function Name: Python ascii() Function|Description: Returns a string containing a printable representation of an object
+  Row 7: Function Name: Python bin() Function|Description: Convert integer to a binary string
+  Row 8: Function Name: Python bool() Function|Description: Return or convert a value to a Boolean value i.e., True or False
+  Row 9: Function Name: Python breakpoint() Function|Description: It is used for dropping into the debugger at the call site during runtime for debugging purposes
+  Row 10: Function Name: Python bytearray() Function|Description: Returns a byte array object which is an array of given bytes
+  Row 11: Function Name: Python bytes() Function|Description: Converts an object to an immutable byte-represented object of a given size and data
+  Row 12: Function Name: Python callable() Function|Description: Returns True if the object passed appears to be callable
+  Row 13: Function Name: Python chr() Function|Description: Returns a string representing a character whose Unicode code point is an integer
+  Row 14: Function Name: Python classmethod() Function|Description: Returns a class method for a given function
+  Row 15: Function Name: Python compile() Function|Description: Returns a Python code object
+  Row 16: Function Name: Python complex() Function|Description: Creates Complex Number
+  Row 17: Function Name: Python delattr() Function|Description: Delete the named attribute from the object
+  Row 18: Function Name: Python dict() Function|Description: Creates a Python Dictionary
+  Row 19: Function Name: Python dir() Function|Description: Returns a list of the attributes and methods of any object
+  Row 20: Function Name: Python divmod() Function|Description: Takes two numbers and returns a pair of numbers consisting of their quotient and remainder
+  Row 21: Function Name: Python enumerate() Function|Description: Adds a counter to an iterable and returns it in a form of enumerating object
+  Row 22: Function Name: Python eval() Function|Description: Parses the expression passed to it and runs Python expression(code) within the program
+  Row 23: Function Name: Python exec() Function|Description: Used for the dynamic execution of the program
+  Row 24: Function Name: Python filter() Function|Description: Filters the given sequence with the help of a function that tests each element in the sequence to be true or not
+  Row 25: Function Name: Python float() Function|Description: Return a floating-point number from a number or a string
+  Row 26: Function Name: Python format() Function|Description: Formats a specified value
+  Row 27: Function Name: Python frozenset() Function|Description: Returns immutable frozenset
+  Row 28: Function Name: Python getattr() Function|Description: Access the attribute value of an object
+  Row 29: Function Name: Python globals() Function|Description: Returns the dictionary of the current global symbol table
+  Row 30: Function Name: Python hasattr() Function|Description: Check if an object has the given named attribute and return true if present
+  Row 31: Function Name: Python hash() Function|Description: Encode the data into an unrecognizable value
+  Row 32: Function Name: Python help() Function|Description: Display the documentation of modules, functions, classes, keywords, etc
+  Row 33: Function Name: Python hex() Function|Description: Convert an integer number into its corresponding hexadecimal form
+  Row 34: Function Name: Python id() Function|Description: Return the identity of an object
+  Row 35: Function Name: Python input() Function|Description: Take input from the user as a string
+  Row 36: Function Name: Python int() Function|Description: Converts a number in a given base to decimal
+  Row 37: Function Name: Python isinstance() Function|Description: Checks if the objects belong to a certain class or not
+  Row 38: Function Name: Python issubclass() Function|Description: Check if a class is a subclass of another class or not
+  Row 39: Function Name: Python iter() Function|Description: Convert an iterable to an iterator
+  Row 40: Function Name: Python len() Function|Description: Returns the length of the object
+  Row 41: Function Name: Python list() Function|Description: Creates a list in Python
+  Row 42: Function Name: Python locals() Function|Description: Returns the dictionary of the current local symbol table
+  Row 43: Function Name: Python map() Function|Description: Returns a map object(which is an iterator) of the results after applying the given function to each item of a given iterable
+  Row 44: Function Name: Python max() Function|Description: Returns the largest item in an iterable or the largest of two or more arguments
+  Row 45: Function Name: Python memoryview() Function|Description: Returns memory view of an argument
+  Row 46: Function Name: Python min() Function|Description: Returns the smallest item in an iterable or the smallest of two or more arguments
+  Row 47: Function Name: Python next() Function|Description: Receives the next item from the iterator
+  Row 48: Function Name: Python object() Function|Description: Returns a new object
+  Row 49: Function Name: Python oct() Function|Description: returns an octal representation of an integer in a string format.
+  Row 50: Function Name: Python open() Function|Description: Open a file and return its object
+  Row 51: Function Name: Python ord() Function|Description: Returns the Unicode equivalence of the passed argument
+  Row 52: Function Name: Python pow() Function|Description: Compute the power of a number
+  Row 53: Function Name: Python print() Function|Description: Print output to the console
+  Row 54: Function Name: Python property() Function|Description: Create a property of a class
+  Row 55: Function Name: Python range() Function|Description: Generate a sequence of numbers
+  Row 56: Function Name: Python repr() Function|Description: Return the printable version of the object
+  Row 57: Function Name: Python reversed() Function|Description: Returns an iterator that accesses the given sequence in the reverse order
+  Row 58: Function Name: Python round() Function|Description: Rounds off to the given number of digits and returns the floating-point number
+  Row 59: Function Name: Python set() Function|Description: Convert any of the iterable to a sequence of iterable elements with distinct elements
+  Row 60: Function Name: Python setattr() Function|Description: Assign the object attribute its value
+  Row 61: Function Name: Python slice() Function|Description: Returns a slice object
+  Row 62: Function Name: Python sorted() Function|Description: Returns a list with the elements in a sorted manner, without modifying the original sequence
+  Row 63: Function Name: Python staticmethod() Function|Description: Converts a message into the static message
+  Row 64: Function Name: Python str() Function|Description: Returns the string version of the object
+  Row 65: Function Name: Python sum() Function|Description: Sums up the numbers in the list
+  Row 66: Function Name: Python super() Function|Description: Returns a temporary object of the superclass
+  Row 67: Function Name: Python tuple() Function|Description: Creates a tuple in Python
+  Row 68: Function Name: Python type() Function|Description: Returns the type of the object
+  Row 69: Function Name: Python vars() Function|Description: Returns the __dict__ attribute for a module, class, instance, or any other object
+  Row 70: Function Name: Python zip() Function|Description: Maps the similar index of multiple containers
+  Row 71: Function Name: Python __import__() Function|Description: Imports the module during runtime
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/python-interview-questions===
+
+Table #1:
+  Row 1: Shallow Copy: Shallow Copy stores the references of objects to the original memory address.|Deep Copy: Deep copy stores copies of the object’s value.
+  Row 2: Shallow Copy: Shallow Copy reflects changes made to the new/copied object in the original object.|Deep Copy: Deep copy doesn’t reflect changes made to the new/copied object in the original object.
+  Row 3: Shallow Copy: Shallow Copy stores the copy of the original object and points the references to the objects.|Deep Copy: Deep copy stores the copy of the original object and recursively copies the objects as well.
+  Row 4: Shallow Copy: A shallow copy is faster.|Deep Copy: Deep copy is comparatively slower.
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/python-keywords===
+
+Table #1:
+  Row 1: True , False , None
+  Row 2: and , or , not , is , in
+  Row 3: if , else , elif , for , while , break , continue , pass , try , except , finally , raise , assert
+  Row 4: def , return , lambda , yield , class
+  Row 5: with , as
+  Row 6: import , from
+  Row 7: global , nonlocal
+  Row 8: async , await
+
+Table #2:
+  Row 1: Keywords: Reserved words in Python that have a specific meaning.|Identifiers: Names given to variables, functions, classes, etc.
+  Row 2: Keywords: Cannot be used as variable names.|Identifiers: Can be used as variable names if not a keyword.
+  Row 3: Keywords: Examples: if, else, for, while|Identifiers: Examples: x, number, sum, result
+  Row 4: Keywords: Part of the Python syntax.|Identifiers: User-defined, meaningful names in the code.
+  Row 5: Keywords: They cannot be redefined or changed.|Identifiers: Can be defined and redefined by the programmer.
+
+Table #3:
+  Row 1: Variables: Used to store data.|Keywords: Reserved words with predefined meanings in Python.
+  Row 2: Variables: Can be created, modified, and deleted by the programmer.|Keywords: Cannot be modified or used as variable names.
+  Row 3: Variables: Examples: x, age, name|Keywords: Examples: if, while, for
+  Row 4: Variables: Hold values that are manipulated in the program.|Keywords: Used to define the structure of Python code.
+  Row 5: Variables: Variable names must follow naming rules but are otherwise flexible.|Keywords: Fixed by Python language and cannot be altered.
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/python-sets===
+
+Table #1:
+  Row 1: containment check
+  Row 2: non-containment check
+  Row 3: s1 is equivalent to s2
+  Row 4: s1 is not equivalent to s2
+  Row 5: s1 is subset of s2
+  Row 6: s1 is proper subset of s2
+  Row 7: s1 is superset of s2
+  Row 8: s1 is proper superset of s2
+  Row 9: the union of s1 and s2
+  Row 10: the intersection of s1 and s2
+  Row 11: the set of elements in s1 but not s2
+  Row 12: the set of elements in precisely one of s1 or s2
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/python-arrays===
+
+Table #1:
+  Row 1: Typecode: 'b'|C Type: signed char|Python Type: int|Minimum Size (Bytes): 1
+  Row 2: Typecode: 'i'|C Type: signed int|Python Type: int|Minimum Size (Bytes): 4
+  Row 3: Typecode: 'f'|C Type: float|Python Type: float|Minimum Size (Bytes): 4
+  Row 4: Typecode: 'd'|C Type: double|Python Type: float|Minimum Size (Bytes): 8
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/data-science/statsmodel-library-tutorial===
+
+Table #1:
+  Row 1: Model Type: Linear Regression|Function: OLS()|Use Case: Predict continuous variables
+  Row 2: Model Type: Logistic Regression|Function: Logit()|Use Case: Classification problems
+  Row 3: Model Type: Generalized Linear Models|Function: GLM()|Use Case: Flexible modeling with link functions
+  Row 4: Model Type: Time Series Models|Function: ARIMA(), SARIMAX()|Use Case: Forecasting
+  Row 5: Model Type: ANOVA|Function: anova_lm()|Use Case: Comparing multiple groups
+  Row 6: Model Type: Mixed Linear Models|Function: MixedLM()|Use Case: Hierarchical or grouped data
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/how-to-create-a-basic-api-using-django-rest-framework===
+
+Table #1:
+  Row 1: http://127.0.0.1:8000/api/books/ | List all books
+  Row 2: http://127.0.0.1:8000/api/books/ | Create a new book
+  Row 3: http://127.0.0.1:8000/api/books/{id}/ | Retrieve a book by its ID
+  Row 4: http://127.0.0.1:8000/api/books/{id}/ | Update a book by its ID
+  Row 5: http://127.0.0.1:8000/api/books/{id}/ | Delete a book by its ID
+------------------------------------------------------------
+
+
+===tables found on page: https://www.geeksforgeeks.org/python/ascii-in-python===
+
+Table #1:
+  Row 1: Returns a string representation of an object | Returns an ASCII-safe string representation
+  Row 2: Displays Unicode characters as they are | Escapes non-ASCII characters using Unicode sequences
+  Row 3: No character escaping is performed | Converts characters to \x, \u, or \U format
+  Row 4: Debugging and logging with full Unicode support | Output in systems or logs that require ASCII-only text
+  Row 5: repr('café') -> 'café' | ascii('café') -> 'caf\\u00e9'
+------------------------------------------------------------
+

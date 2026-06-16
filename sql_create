@@ -1,0 +1,10 @@
+import sqlite3
+conn=sqlite3.connect("regulations.db")
+cur=conn.cursor()
+cur.execute("""CREATE TABLE IF NOT EXISTS regulations(title TEXT, date TEXT,country TEXT, category TEXT)""")
+conn.commit()
+cur.execute("SELECT * FROM regulations")
+rows=cur.fetchall()
+for row in rows:
+    print(row)
+conn.close()
