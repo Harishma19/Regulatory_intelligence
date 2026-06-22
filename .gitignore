@@ -1,0 +1,9 @@
+node_modules/ 
+P1/regulatory-dashboard/node_modules/ 
+# Ignore Python cache
+__pycache__/
+*.pyc
+
+# Ignore large data files and folders
+faers_xml_2026q1.zip
+faers_xml_2026q1/
