@@ -1,20 +1,21 @@
 """
-Regulatory Intelligence API — v7
-Changes from v6:
-  - REMOVED the old "review per crawl batch" assumption from /findings/review.
-  - NEW: POST /findings/bulk-delete
-        body: { collection: "findings"|"file_findings", ids: [...] }
-        Deletes EXACTLY the given ids — no crawl_id scoping, works globally
-        across any combination of crawls/filters the user has selected from.
-  - NEW: POST /findings/bulk-keep
-        body: { collection: "findings"|"file_findings", ids: [...],
-                 scope: { keyword?, crawl_id?, date_from?, date_to?, origin?, source?, file_type? } }
-        Deletes everything matching `scope` (the CURRENT filter the user has
-        applied) EXCEPT the given ids. This implements "keep only selected,
-        delete the rest of what I'm currently looking at" without needing
-        a crawl_id — scope is whatever filter produced the visible rows.
-  - /findings/review (old endpoint) kept for backward compatibility but
-    no longer used by the new frontend.
+Regulatory Intelligence API — v8 (parallel crawling)
+
+Changes from v7:
+  - run_crawl() now uses the SAME ThreadPoolExecutor-based parallel engine
+    as regulatory_crawler_v6.py — URLs crawl simultaneously, and within
+    each URL, search/table/file agents run concurrently via a shared
+    agent pool. This replaces the old sequential `for target in targets`
+    loop entirely.
+  - GET /findings and /file-findings now accept ?source_url=... so the
+    frontend can filter results down to exactly one URL from the sidebar
+    list — this is what powers "click a URL, see only its findings".
+  - crawl_status.urls[i] continues to flip pending -> in_progress -> done,
+    but now multiple indices can be "in_progress" AT THE SAME TIME since
+    URLs run in parallel threads rather than one after another.
+  - Added XML and ZIP file support (matching the crawler), with ZIP files
+    recursively unpacked and every inner file dispatched to the same
+    agent pool.
 """
 
 import os
@@ -26,10 +27,14 @@ import hashlib
 import logging
 import shutil
 import tempfile
+import threading
+import zipfile
+import xml.etree.ElementTree as ET
 import urllib.robotparser
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
-from typing import List, Optional, Dict, Any
+from typing import List, Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from bs4 import BeautifulSoup
@@ -45,7 +50,8 @@ import openpyxl
 import pandas as pd
 from docx import Document
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logging.basicConfig(level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] [%(threadName)s] %(message)s")
 log = logging.getLogger(__name__)
 
 app = FastAPI()
@@ -63,6 +69,7 @@ findings      = db["findings"]
 file_findings = db["file_findings"]
 documents     = db["documents"]
 crawl_status  = db["crawl_status"]
+url_history = db["url_history"]
 
 findings.create_index([("searched_url", 1), ("content_hash", 1)], unique=True)
 file_findings.create_index([("file_url", 1), ("content_hash", 1)], unique=True)
@@ -71,12 +78,18 @@ try:
     documents.create_index([("content", TEXT)], name="content_text_index", default_language="english")
 except Exception:
     pass
-
 findings.create_index([("timestamp", 1)])
 file_findings.create_index([("timestamp", 1)])
+findings.create_index([("source_url", 1)])        # NEW — speeds up per-URL filtering
+file_findings.create_index([("source_url", 1)])   # NEW
 
-FILE_EXTENSIONS = (".pdf", ".xlsx", ".xls", ".csv", ".docx")
+FILE_EXTENSIONS = (".pdf", ".xlsx", ".xls", ".csv", ".docx", ".zip", ".xml")
 MAX_DEPTH       = 3
+
+# pool sizes — tune for your machine / target site rate limits
+URL_POOL_SIZE   = 5
+AGENT_POOL_SIZE = 8
+AGENT_POOL      = ThreadPoolExecutor(max_workers=AGENT_POOL_SIZE, thread_name_prefix="agent")
 
 @app.on_event("startup")
 def check_db():
@@ -85,6 +98,10 @@ def check_db():
         log.info("MongoDB connected")
     except ServerSelectionTimeoutError:
         raise RuntimeError("Cannot connect to MongoDB")
+
+@app.on_event("shutdown")
+def shutdown_pool():
+    AGENT_POOL.shutdown(wait=False)
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 def normalise(text):
@@ -96,7 +113,7 @@ def get_extension(path_or_url):
     return m.group().lower() if m else ""
 
 
-# ── shared finding storage ────────────────────────────────────────────────────
+# ── shared finding storage — thread-safe via PyMongo's internal pool ─────────
 def store_finding(crawl_id, keyword, source, current_url, start_url, parent_url,
                   tag, table_no, row_no, description):
     content_hash = make_hash(description)
@@ -201,6 +218,47 @@ def word_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin):
                     store_file_finding(crawl_id, kw, file_url, source_url, f"table_{tno}", rno, row_str, origin)
                     break
 
+def xml_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin):
+    try:
+        root = ET.fromstring(file_bytes)
+    except Exception as e:
+        log.error("XML parse failed %s: %s", file_url, e); return
+    for elem in root.iter():
+        text = (elem.text or "").strip()
+        if not text: continue
+        for kw in keywords:
+            if kw in text.lower():
+                store_file_finding(crawl_id, kw, file_url, source_url, elem.tag, None, text, origin)
+                break
+
+def zip_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin):
+    """Unpacks a ZIP and dispatches every inner file to the SHARED agent pool
+    concurrently — a ZIP with 5 PDFs inside parses all 5 at once."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except Exception as e:
+        log.error("ZIP open failed %s: %s", file_url, e); return
+
+    futures = []
+    for filename in z.namelist():
+        ext = get_extension(filename)
+        if ext not in (".pdf", ".xlsx", ".xls", ".csv", ".docx", ".xml"):
+            continue
+        try:
+            with z.open(filename) as f:
+                inner_bytes = f.read()
+        except Exception as e:
+            log.error("Could not read %s inside ZIP: %s", filename, e)
+            continue
+        virtual_path = f"{file_url}/{filename}"
+        futures.append(AGENT_POOL.submit(
+            dispatch_file_bytes, inner_bytes, ext, keywords, virtual_path, source_url, crawl_id, origin,
+        ))
+    for f in as_completed(futures):
+        try: f.result()
+        except Exception as e: log.error("Inner ZIP entry failed: %s", e)
+
+
 def dispatch_file_bytes(file_bytes, ext, keywords, file_url, source_url, crawl_id, origin):
     if ext == ".pdf":
         pdf_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin)
@@ -208,15 +266,13 @@ def dispatch_file_bytes(file_bytes, ext, keywords, file_url, source_url, crawl_i
         excel_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin)
     elif ext == ".docx":
         word_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin)
+    elif ext == ".xml":
+        xml_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin)
+    elif ext == ".zip":
+        zip_agent(file_bytes, keywords, file_url, source_url, crawl_id, origin)
 
 
-# ── web crawl agents ───────────────────────────────────────────────────────────
-def robot_agent(base_url):
-    rp = urllib.robotparser.RobotFileParser()
-    rp.set_url(base_url + "/robots.txt")
-    try: rp.read(); return rp
-    except: return None
-
+# ── HTML agents — each call is one agent_pool task ────────────────────────────
 def search_agent(soup, keywords, current_url, start_url, parent_url, crawl_id):
     logged_tags = set()
     for string_node in soup.find_all(string=True):
@@ -242,11 +298,11 @@ def table_agent(soup, keywords, current_url, start_url, parent_url, crawl_id):
                 row_str = " | ".join(f"{headers[i]}: {cell_data[i]}" for i in range(len(cell_data)))
             else:
                 row_str = " | ".join(cell_data)
-            for kw in keywords:
-                if kw in row_str.lower():
-                    store_finding(crawl_id, kw, "table", current_url, start_url,
-                                  parent_url, "table", tid, rno, row_str)
-                    break
+            matched_kw = next((kw for kw in keywords if kw in row_str.lower()), None)
+            if not matched_kw:
+                continue
+            store_finding(crawl_id, matched_kw, "table", current_url, start_url,
+                          parent_url, "table", tid, rno, row_str)
 
 def link_agent(soup, current_url, base_domain):
     page_urls, file_urls = [], []
@@ -263,7 +319,9 @@ def link_agent(soup, current_url, base_domain):
         (file_urls if ext in FILE_EXTENSIONS else page_urls).append(clean)
     return page_urls, file_urls
 
-def dispatch_web_file(session, file_url, keywords, source_url, crawl_id):
+def download_and_dispatch(session, file_url, keywords, source_url, crawl_id):
+    """One agent_pool task: download then parse — runs concurrently with
+    other files' downloads and with search_agent/table_agent for this page."""
     ext = get_extension(file_url)
     try:
         r = session.get(file_url, timeout=(5,30), stream=True)
@@ -273,81 +331,116 @@ def dispatch_web_file(session, file_url, keywords, source_url, crawl_id):
         log.error("Download failed %s: %s", file_url, e); return
     dispatch_file_bytes(file_bytes, ext, keywords, file_url, source_url, crawl_id, origin="web")
 
+def robot_agent(base_url):
+    rp = urllib.robotparser.RobotFileParser()
+    rp.set_url(base_url + "/robots.txt")
+    try: rp.read(); return rp
+    except: return None
 
+
+# ── per-URL crawl worker — one of these runs per URL, in its own thread ──────
+def crawl_one_url(start_url, keywords, crawl_id, url_index, status_lock):
+    def set_status(new_status, **extra):
+        with status_lock:
+            update = {f"urls.{url_index}.status": new_status}
+            update.update({f"urls.{url_index}.{k}": v for k, v in extra.items()})
+            crawl_status.update_one({"crawl_id": crawl_id}, {"$set": update})
+
+    set_status("in_progress")
+
+    parsed      = urlparse(start_url)
+    base_domain = parsed.netloc
+    base_url    = parsed.scheme + "://" + parsed.netloc
+    rp          = robot_agent(base_url)
+
+    session = requests.Session()
+    session.headers.update({"User-Agent": "Mozilla/5.0 RegulatoryIntelBot/1.0"})
+
+    visited      = set()
+    queued_pages = set([start_url])
+    queued_files = set()
+    queue        = [(start_url, None, 0)]
+
+    while queue:
+        current_url, parent_url, depth = queue.pop(0)
+        current_url = current_url.rstrip("/")
+        if current_url in visited or depth > MAX_DEPTH:
+            continue
+        if rp and not rp.can_fetch("*", current_url):
+            continue
+
+        visited.add(current_url)
+        crawl_status.update_one({"crawl_id": crawl_id},
+            {"$set": {f"urls.{url_index}.current_page": current_url,
+                       f"urls.{url_index}.pages_visited": len(visited)}})
+
+        try:
+            resp = session.get(current_url, timeout=(5,15))
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+        except Exception as e:
+            log.error("Error %s: %s", current_url, e); continue
+
+        # this page's agents run concurrently with each other AND with
+        # other URLs' page agents, since they all share AGENT_POOL
+        page_futures = [
+            AGENT_POOL.submit(search_agent, soup, keywords, current_url, start_url, parent_url, crawl_id),
+            AGENT_POOL.submit(table_agent,  soup, keywords, current_url, start_url, parent_url, crawl_id),
+        ]
+
+        page_urls, file_urls = link_agent(soup, current_url, base_domain)
+
+        for link in page_urls:
+            if link not in visited and link not in queued_pages:
+                queued_pages.add(link); queue.append((link, current_url, depth+1))
+        for fu in file_urls:
+            if fu not in queued_files:
+                queued_files.add(fu)
+                page_futures.append(AGENT_POOL.submit(
+                    download_and_dispatch, session, fu, keywords, current_url, crawl_id,
+                ))
+
+        for f in as_completed(page_futures):
+            try: f.result()
+            except Exception as e: log.error("Agent task failed: %s", e)
+
+    findings_count = (
+        findings.count_documents({"crawl_id": crawl_id, "source_url": start_url}) +
+        file_findings.count_documents({"crawl_id": crawl_id, "source_url": start_url})
+    )
+    set_status("done", findings_count=findings_count)
+    return findings_count
+
+
+# ── top-level parallel crawl runner — called from the background task ────────
 def run_crawl(crawl_id, targets):
+    """
+    targets: [{"url": ..., "keywords": [...]}]
+    Replaces the old sequential `for target in targets` loop — every
+    target's crawl_one_url() now runs on its OWN thread, all simultaneously,
+    via url_pool. This is the core of the parallelism requirement.
+    """
+    status_lock = threading.Lock()
     crawl_status.update_one({"crawl_id": crawl_id}, {"$set": {
         "status": "running", "type": "web", "started": datetime.now().isoformat(),
         "urls": [{"url": t["url"], "status": "pending", "findings_count": 0} for t in targets],
     }}, upsert=True)
 
     try:
-        for target_index, target in enumerate(targets):
-            start_url = target["url"]
-            keywords  = target["keywords"]
-            if not keywords:
-                continue
-
-            crawl_status.update_one(
-                {"crawl_id": crawl_id},
-                {"$set": {f"urls.{target_index}.status": "in_progress"}},
-            )
-
-            parsed      = urlparse(start_url)
-            base_domain = parsed.netloc
-            base_url    = parsed.scheme + "://" + parsed.netloc
-            rp          = robot_agent(base_url)
-
-            session = requests.Session()
-            session.headers.update({"User-Agent": "Mozilla/5.0 RegulatoryIntelBot/1.0"})
-
-            visited      = set()
-            queued_pages = set([start_url])
-            queued_files = set()
-            queue        = [(start_url, None, 0)]
-
-            while queue:
-                current_url, parent_url, depth = queue.pop(0)
-                current_url = current_url.rstrip("/")
-                if current_url in visited or depth > MAX_DEPTH: continue
-                if rp and not rp.can_fetch("*", current_url): continue
-
-                visited.add(current_url)
-                crawl_status.update_one({"crawl_id": crawl_id},
-                    {"$set": {"current_url": current_url, "pages_visited": len(visited)}})
-
+        with ThreadPoolExecutor(max_workers=URL_POOL_SIZE, thread_name_prefix="url") as url_pool:
+            future_to_index = {
+                url_pool.submit(crawl_one_url, t["url"], t["keywords"], crawl_id, i, status_lock): i
+                for i, t in enumerate(targets) if t["keywords"]
+            }
+            for future in as_completed(future_to_index):
+                idx = future_to_index[future]
                 try:
-                    resp = session.get(current_url, timeout=(5,15))
-                    resp.raise_for_status()
-                    soup = BeautifulSoup(resp.text, "html.parser")
+                    future.result()
                 except Exception as e:
-                    log.error("Error %s: %s", current_url, e); continue
-
-                search_agent(soup, keywords, current_url, start_url, parent_url, crawl_id)
-                table_agent(soup, keywords, current_url, start_url, parent_url, crawl_id)
-                page_urls, file_urls = link_agent(soup, current_url, base_domain)
-
-                for link in page_urls:
-                    if link not in visited and link not in queued_pages:
-                        queued_pages.add(link); queue.append((link, current_url, depth+1))
-                for fu in file_urls:
-                    if fu not in queued_files:
-                        queued_files.add(fu)
-                        dispatch_web_file(session, fu, keywords, current_url, crawl_id)
-                        time.sleep(random.uniform(1.0, 2.0))
-
-                time.sleep(random.uniform(1.0, 2.5))
-
-            findings_after = (
-                findings.count_documents({"crawl_id": crawl_id, "source_url": start_url}) +
-                file_findings.count_documents({"crawl_id": crawl_id, "source_url": start_url})
-            )
-            crawl_status.update_one(
-                {"crawl_id": crawl_id},
-                {"$set": {
-                    f"urls.{target_index}.status":         "done",
-                    f"urls.{target_index}.findings_count":  findings_after,
-                }},
-            )
+                    log.error("URL %d crashed: %s", idx, e)
+                    with status_lock:
+                        crawl_status.update_one({"crawl_id": crawl_id},
+                            {"$set": {f"urls.{idx}.status": "error"}})
 
         total = findings.count_documents({"crawl_id": crawl_id}) + \
                 file_findings.count_documents({"crawl_id": crawl_id})
@@ -357,11 +450,12 @@ def run_crawl(crawl_id, targets):
         crawl_status.update_one({"crawl_id": crawl_id}, {"$set": {"status": "error", "error": str(e)}})
 
 
+# ── folder scan — files parsed concurrently too ───────────────────────────────
 def run_folder_scan(crawl_id, folder_path, keywords, cleanup=False):
     crawl_status.update_one({"crawl_id": crawl_id},
         {"$set": {"status": "running", "type": "folder", "started": datetime.now().isoformat()}}, upsert=True)
 
-    scanned = 0
+    futures, scanned = [], 0
     try:
         for root, dirs, files in os.walk(folder_path):
             for filename in files:
@@ -369,18 +463,24 @@ def run_folder_scan(crawl_id, folder_path, keywords, cleanup=False):
                 if ext not in FILE_EXTENSIONS:
                     continue
                 full_path = os.path.join(root, filename)
-                crawl_status.update_one({"crawl_id": crawl_id},
-                    {"$set": {"current_url": full_path, "pages_visited": scanned}})
                 try:
                     with open(full_path, "rb") as f:
                         file_bytes = f.read()
                 except Exception as e:
-                    log.error("Read failed %s: %s", full_path, e)
-                    continue
+                    log.error("Read failed %s: %s", full_path, e); continue
+
                 display_path = os.path.relpath(full_path, folder_path)
-                dispatch_file_bytes(file_bytes, ext, keywords, display_path,
-                                   "local_folder", crawl_id, origin="folder")
+                futures.append(AGENT_POOL.submit(
+                    dispatch_file_bytes, file_bytes, ext, keywords, display_path,
+                    "local_folder", crawl_id, "folder",
+                ))
                 scanned += 1
+                crawl_status.update_one({"crawl_id": crawl_id},
+                    {"$set": {"pages_visited": scanned, "current_url": display_path}})
+
+        for f in as_completed(futures):
+            try: f.result()
+            except Exception as e: log.error("Folder file failed: %s", e)
 
         total = file_findings.count_documents({"crawl_id": crawl_id})
         crawl_status.update_one({"crawl_id": crawl_id},
@@ -407,25 +507,26 @@ class FolderPathRequest(BaseModel):
     keywords: List[str]
 
 class BulkDeleteRequest(BaseModel):
-    collection: str            # "findings" | "file_findings"
-    ids: List[str]             # _ids to delete — exactly these, nothing else
+    collection: str
+    ids: List[str]
 
 class FilterScope(BaseModel):
-    keyword:   Optional[str] = None
-    crawl_id:  Optional[str] = None
-    date_from: Optional[str] = None
-    date_to:   Optional[str] = None
-    origin:    Optional[str] = None
-    source:    Optional[str] = None
-    file_type: Optional[str] = None
+    keyword:    Optional[str] = None
+    crawl_id:   Optional[str] = None
+    source_url: Optional[str] = None     # NEW — scope by which URL produced it
+    date_from:  Optional[str] = None
+    date_to:    Optional[str] = None
+    origin:     Optional[str] = None
+    source:     Optional[str] = None
+    file_type:  Optional[str] = None
 
 class BulkKeepRequest(BaseModel):
-    collection: str            # "findings" | "file_findings"
-    ids: List[str]             # _ids to KEEP
-    scope: FilterScope = FilterScope()   # the filter that produced the visible set
+    collection: str
+    ids: List[str]
+    scope: FilterScope = FilterScope()
 
 
-# ── crawl endpoints (unchanged from v6) ───────────────────────────────────────
+# ── crawl endpoint ─────────────────────────────────────────────────────────────
 @app.post("/crawl")
 def start_crawl(body: CrawlRequest, background_tasks: BackgroundTasks):
     crawl_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -438,7 +539,7 @@ def start_crawl(body: CrawlRequest, background_tasks: BackgroundTasks):
             continue
         if not url.startswith("http"):
             url = "https://" + url
-        extra = [k.strip().lower() for k in t.extra_keywords if k.strip()]
+        extra  = [k.strip().lower() for k in t.extra_keywords if k.strip()]
         merged = list(dict.fromkeys(shared + extra))
         targets.append({"url": url, "keywords": merged})
 
@@ -447,6 +548,8 @@ def start_crawl(body: CrawlRequest, background_tasks: BackgroundTasks):
     if not any(t["keywords"] for t in targets):
         raise HTTPException(400, "At least one keyword (shared or per-URL) is required")
 
+    # run_crawl() itself fans out across targets in parallel — the
+    # background task here just kicks that off without blocking the request
     background_tasks.add_task(run_crawl, crawl_id, targets)
     return {"crawl_id": crawl_id, "status": "started", "targets": len(targets)}
 
@@ -502,7 +605,7 @@ def get_crawl_status(crawl_id: str):
     return doc
 
 
-# ── date filter helper ────────────────────────────────────────────────────────
+# ── query builder — now includes source_url for per-URL filtering ────────────
 def _date_filter(date_from, date_to):
     q = {}
     if date_from:
@@ -511,16 +614,14 @@ def _date_filter(date_from, date_to):
         q["$lte"] = date_to + " 23:59:59" if len(date_to) == 10 else date_to
     return {"timestamp": q} if q else {}
 
-
 def _build_query(keyword=None, crawl_id=None, source=None, origin=None,
-                 file_type=None, date_from=None, date_to=None):
-    """Shared query builder so /findings, /file-findings, and bulk-keep's
-    scope all interpret filters identically."""
+                 file_type=None, date_from=None, date_to=None, source_url=None):
     q = {}
-    if keyword:  q["keyword"]  = keyword
-    if crawl_id: q["crawl_id"] = crawl_id
-    if source:   q["source"]   = source
-    if origin:   q["origin"]   = origin
+    if keyword:    q["keyword"]    = keyword
+    if crawl_id:   q["crawl_id"]   = crawl_id
+    if source:     q["source"]     = source
+    if origin:     q["origin"]     = origin
+    if source_url: q["source_url"] = source_url   # NEW — exact URL match
     if file_type:
         ext = file_type if file_type.startswith(".") else "." + file_type
         q["file_url"] = {"$regex": f"\\{ext}($|\\?)", "$options": "i"}
@@ -530,16 +631,17 @@ def _build_query(keyword=None, crawl_id=None, source=None, origin=None,
 
 @app.get("/findings")
 def get_findings(
-    keyword:   str = Query(None),
-    crawl_id:  str = Query(None),
-    source:    str = Query(None),
-    date_from: str = Query(None, description="YYYY-MM-DD"),
-    date_to:   str = Query(None, description="YYYY-MM-DD"),
-    limit:     int = Query(100, le=500),
-    skip:      int = Query(0),
+    keyword:    str = Query(None),
+    crawl_id:   str = Query(None),
+    source:     str = Query(None),
+    source_url: str = Query(None, description="Filter to findings from exactly this URL"),
+    date_from:  str = Query(None),
+    date_to:    str = Query(None),
+    limit:      int = Query(100, le=500),
+    skip:       int = Query(0),
 ):
     q = _build_query(keyword=keyword, crawl_id=crawl_id, source=source,
-                     date_from=date_from, date_to=date_to)
+                     date_from=date_from, date_to=date_to, source_url=source_url)
     total = findings.count_documents(q)
     data  = []
     for doc in findings.find(q).sort("timestamp", -1).skip(skip).limit(limit):
@@ -549,17 +651,19 @@ def get_findings(
 
 @app.get("/file-findings")
 def get_file_findings(
-    keyword:   str = Query(None),
-    crawl_id:  str = Query(None),
-    file_type: str = Query(None),
-    origin:    str = Query(None),
-    date_from: str = Query(None, description="YYYY-MM-DD"),
-    date_to:   str = Query(None, description="YYYY-MM-DD"),
-    limit:     int = Query(100, le=500),
-    skip:      int = Query(0),
+    keyword:    str = Query(None),
+    crawl_id:   str = Query(None),
+    file_type:  str = Query(None),
+    origin:     str = Query(None),
+    source_url: str = Query(None, description="Filter to findings from exactly this URL"),
+    date_from:  str = Query(None),
+    date_to:    str = Query(None),
+    limit:      int = Query(100, le=500),
+    skip:       int = Query(0),
 ):
     q = _build_query(keyword=keyword, crawl_id=crawl_id, origin=origin,
-                     file_type=file_type, date_from=date_from, date_to=date_to)
+                     file_type=file_type, date_from=date_from, date_to=date_to,
+                     source_url=source_url)
     total = file_findings.count_documents(q)
     data  = []
     for doc in file_findings.find(q).sort("timestamp", -1).skip(skip).limit(limit):
@@ -567,44 +671,26 @@ def get_file_findings(
     return {"total": total, "results": data}
 
 
-# ── NEW: bulk delete — exactly the given ids, no scoping ─────────────────────
 @app.post("/findings/bulk-delete")
 def bulk_delete(body: BulkDeleteRequest):
-    """
-    Deletes exactly the ids provided. Works across any combination of
-    crawls/filters the user has ticked from over time — there's no crawl_id
-    restriction, so this is the "delete later, globally" action.
-    """
     if body.collection not in ("findings", "file_findings"):
         raise HTTPException(400, "collection must be 'findings' or 'file_findings'")
     if not body.ids:
         raise HTTPException(400, "No ids provided")
-
     coll = findings if body.collection == "findings" else file_findings
     try:
         object_ids = [ObjectId(i) for i in body.ids]
     except Exception:
         raise HTTPException(400, "One or more ids are not valid ObjectIds")
-
     result = coll.delete_many({"_id": {"$in": object_ids}})
     return {"deleted_count": result.deleted_count}
 
 
-# ── NEW: bulk keep — delete everything in `scope` except the given ids ───────
 @app.post("/findings/bulk-keep")
 def bulk_keep(body: BulkKeepRequest):
-    """
-    "Keep only selected" — deletes every document matching the CURRENT
-    filter (scope) that is NOT in the ids list. scope is whatever filter
-    the frontend currently has applied (keyword/date range/origin/etc),
-    not necessarily a single crawl_id — this is what makes it work
-    globally across crawls rather than being scoped to one batch.
-    """
     if body.collection not in ("findings", "file_findings"):
         raise HTTPException(400, "collection must be 'findings' or 'file_findings'")
-
     coll = findings if body.collection == "findings" else file_findings
-
     try:
         keep_object_ids = [ObjectId(i) for i in body.ids]
     except Exception:
@@ -613,33 +699,12 @@ def bulk_keep(body: BulkKeepRequest):
     q = _build_query(
         keyword=body.scope.keyword, crawl_id=body.scope.crawl_id,
         source=body.scope.source, origin=body.scope.origin,
-        file_type=body.scope.file_type,
-        date_from=body.scope.date_from, date_to=body.scope.date_to,
+        file_type=body.scope.file_type, date_from=body.scope.date_from,
+        date_to=body.scope.date_to, source_url=body.scope.source_url,
     )
     q["_id"] = {"$nin": keep_object_ids}
-
     result = coll.delete_many(q)
     return {"deleted_count": result.deleted_count}
-
-
-# ── legacy endpoint — kept for backward compatibility ─────────────────────────
-class ReviewRequest(BaseModel):
-    crawl_id:   str
-    collection: str
-    keep_ids:   List[str]
-
-@app.post("/findings/review")
-def review_findings(body: ReviewRequest):
-    if body.collection not in ("findings", "file_findings"):
-        raise HTTPException(400, "collection must be 'findings' or 'file_findings'")
-    coll = findings if body.collection == "findings" else file_findings
-    try:
-        keep_object_ids = [ObjectId(i) for i in body.keep_ids]
-    except Exception:
-        raise HTTPException(400, "One or more keep_ids are not valid ObjectIds")
-    result = coll.delete_many({"crawl_id": body.crawl_id, "_id": {"$nin": keep_object_ids}})
-    remaining = coll.count_documents({"crawl_id": body.crawl_id})
-    return {"deleted_count": result.deleted_count, "remaining_count": remaining}
 
 
 @app.get("/crawl-summary")

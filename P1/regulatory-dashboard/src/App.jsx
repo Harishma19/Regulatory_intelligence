@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useCallback } from "react";
 
 const API = "http://localhost:8000";
 
-// ── theme tokens ──────────────────────────────────────────────────────────────
 const THEMES = {
   dark: {
     bg: "#0D1117",
@@ -13,7 +12,7 @@ const THEMES = {
     text: "#E6EDF3",
     muted: "#8B949E",
     faint: "#4B5563",
-    accent: "#7C6AF7",
+    accent: "#2563EB",
     accentLo: "#7C6AF715",
     accentMd: "#7C6AF730",
     green: "#3FB950",
@@ -23,30 +22,253 @@ const THEMES = {
     redLo: "#F8514918",
     blue: "#58A6FF",
     shadow: "none",
+    intelBg: "#0f1923",
+    intelBorder: "#1e3a5f",
+    tagBg: "#1a2744",
+    tagText: "#93c5fd",
   },
   light: {
-    bg: "#F6F8FA",
-    surface: "#FFFFFF",
-    surface2: "#F0F2F5",
-    border: "#D8DEE4",
-    border2: "#C9D1D9",
-    text: "#1F2328",
-    muted: "#59636E",
-    faint: "#9CA6AF",
-    accent: "#6655E0",
-    accentLo: "#6655E012",
-    accentMd: "#6655E022",
-    green: "#1A7F37",
-    greenLo: "#1A7F3712",
+    bg: "#fbf9f8",
+    surface: "#ffffff",
+    surface2: "#f5f3f3",
+    border: "#c4c9ac",
+    border2: "#747a60",
+    text: "#1b1c1c",
+    muted: "#444933",
+    faint: "#747a60",
+    accent: "#506600",
+    accentLo: "#ccff0018",
+    accentMd: "#ccff0030",
+    green: "#506600",
+    greenLo: "#ccff0018",
     amber: "#9A6700",
-    red: "#CF222E",
-    redLo: "#CF222E12",
-    blue: "#0969DA",
+    red: "#ba1a1a",
+    redLo: "#ffdad618",
+    blue: "#4f616e",
     shadow: "0 1px 2px rgba(0,0,0,0.04)",
+    intelBg: "#f0f7e6",
+    intelBorder: "#b6d47a",
+    tagBg: "#e8f5c8",
+    tagText: "#3a5200",
   },
 };
 
-// ── tiny utility components ───────────────────────────────────────────────────
+// ── Intel field config — order & labels for the structured card ───────────────
+const INTEL_FIELDS = [
+  { key: "summary", label: "Summary", icon: "📋", always: true },
+  { key: "obligation", label: "Obligation", icon: "⚖️" },
+  { key: "deadline", label: "Deadline", icon: "📅", highlight: true },
+  { key: "applies_to", label: "Applies To", icon: "🏢" },
+  { key: "regulation", label: "Regulation", icon: "📜" },
+  { key: "jurisdiction", label: "Jurisdiction", icon: "🌐" },
+  {
+    key: "action_required",
+    label: "Action Required",
+    icon: "✅",
+    highlight: true,
+  },
+  { key: "penalty", label: "Penalty", icon: "⚠️" },
+];
+
+const SKIP_VALUES = new Set([
+  "n/a",
+  "not specified",
+  "not identified",
+  "not mentioned",
+  "review and assess applicability",
+  "",
+]);
+
+// ── Parse description: detect if it's Claude-formatted (Label: Value lines)
+// or plain text, and extract structured fields from either source. ─────────────
+function parseDescription(description, intel) {
+  // If we have the structured intel subdocument, use it directly
+  if (intel && typeof intel === "object" && intel.summary) {
+    return { mode: "structured", intel };
+  }
+
+  // Otherwise try to parse "Label: Value\n" format from description
+  if (!description) return { mode: "plain", text: "" };
+
+  const lines = description.split("\n").filter(Boolean);
+  const labelRe = /^([A-Za-z][A-Za-z ]{1,20}):\s*(.+)$/;
+  const parsed = {};
+  let matched = 0;
+
+  for (const line of lines) {
+    const m = line.match(labelRe);
+    if (m) {
+      const key = m[1].toLowerCase().replace(/ /g, "_");
+      parsed[key] = m[2].trim();
+      matched++;
+    }
+  }
+
+  // If at least 3 label:value lines found, treat as structured
+  if (matched >= 3) {
+    return { mode: "structured", intel: parsed };
+  }
+
+  return { mode: "plain", text: description };
+}
+
+// ── IntelCard: renders structured regulatory intelligence ─────────────────────
+const IntelCard = ({ description, intel, rawContent, C }) => {
+  const [showRaw, setShowRaw] = useState(false);
+  const parsed = parseDescription(description, intel);
+
+  if (parsed.mode === "plain") {
+    // Plain text fallback — still show nicely
+    return (
+      <div style={{ maxWidth: 340 }}>
+        <PlainCell text={parsed.text} C={C} />
+      </div>
+    );
+  }
+
+  const data = parsed.intel;
+  const fields = INTEL_FIELDS.filter((f) => {
+    const val = (data[f.key] || "").trim();
+    return f.always || (!SKIP_VALUES.has(val.toLowerCase()) && val);
+  });
+
+  return (
+    <div
+      style={{
+        background: C.intelBg,
+        border: `1px solid ${C.intelBorder}`,
+        borderRadius: 8,
+        overflow: "hidden",
+        maxWidth: 360,
+        fontSize: 11.5,
+      }}
+    >
+      {fields.map((f, i) => {
+        const val = (data[f.key] || "").trim();
+        if (!val) return null;
+        const isFirst = i === 0;
+        const isHighlight = f.highlight;
+
+        return (
+          <div
+            key={f.key}
+            style={{
+              padding: isFirst ? "10px 12px 8px" : "6px 12px",
+              borderBottom:
+                i < fields.length - 1 ? `1px solid ${C.intelBorder}40` : "none",
+              background: isHighlight ? C.accentLo : "transparent",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 6,
+              }}
+            >
+              <span style={{ fontSize: 12, flexShrink: 0, marginTop: 1 }}>
+                {f.icon}
+              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                  style={{
+                    color: isFirst ? C.text : C.muted,
+                    fontWeight: isFirst ? 600 : 500,
+                    fontSize: isFirst ? 12 : 10.5,
+                    textTransform: isFirst ? "none" : "uppercase",
+                    letterSpacing: isFirst ? 0 : ".4px",
+                    marginBottom: 2,
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {isFirst ? val : f.label}
+                </div>
+                {!isFirst && (
+                  <div
+                    style={{
+                      color: isHighlight ? C.accent : C.text,
+                      fontSize: 11.5,
+                      lineHeight: 1.45,
+                      fontWeight: isHighlight ? 600 : 400,
+                    }}
+                  >
+                    {val}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+
+      {rawContent && (
+        <div
+          style={{
+            padding: "4px 12px 8px",
+            borderTop: `1px solid ${C.intelBorder}40`,
+          }}
+        >
+          <button
+            onClick={() => setShowRaw((r) => !r)}
+            style={{
+              background: "none",
+              border: "none",
+              color: C.muted,
+              fontSize: 10,
+              cursor: "pointer",
+              fontFamily: "inherit",
+              padding: 0,
+              textDecoration: "underline dotted",
+            }}
+          >
+            {showRaw ? "hide raw text ▲" : "show raw text ▼"}
+          </button>
+          {showRaw && (
+            <div
+              style={{
+                marginTop: 6,
+                fontFamily: "monospace",
+                fontSize: 10,
+                color: C.muted,
+                lineHeight: 1.5,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                maxHeight: 120,
+                overflowY: "auto",
+              }}
+            >
+              {rawContent}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Plain text cell with expand/collapse
+const PlainCell = ({ text, maxW = 280, C }) => {
+  const [open, setOpen] = useState(false);
+  if (!text) return <span style={{ color: C.muted }}>—</span>;
+  const short = text.length > 100;
+  return (
+    <div
+      style={{ maxWidth: maxW, cursor: short ? "pointer" : "default" }}
+      onClick={() => short && setOpen((o) => !o)}
+    >
+      <span style={{ color: C.text, fontSize: 12, lineHeight: 1.5 }}>
+        {open || !short ? text : text.slice(0, 100) + "…"}
+      </span>
+      {short && (
+        <span style={{ color: C.accent, fontSize: 11, marginLeft: 4 }}>
+          {open ? "less" : "more"}
+        </span>
+      )}
+    </div>
+  );
+};
+
+// ── tiny utility components (unchanged from original) ─────────────────────────
 const Badge = ({ label, color }) => (
   <span
     style={{
@@ -74,7 +296,6 @@ const StatusBadge = ({ status, C }) => {
   };
   return <Badge label={status ?? "—"} color={map[status] ?? C.muted} />;
 };
-
 const SourceBadge = ({ source, C }) => {
   const map = {
     html: C.blue,
@@ -86,7 +307,6 @@ const SourceBadge = ({ source, C }) => {
   };
   return <Badge label={source ?? "—"} color={map[source] ?? C.muted} />;
 };
-
 const OriginBadge = ({ origin, C }) => {
   const map = {
     web: { c: C.blue, l: "Web" },
@@ -177,27 +397,6 @@ const Checkbox = ({ checked, onChange, C }) => (
   />
 );
 
-const Cell = ({ text, maxW = 220, C }) => {
-  const [open, setOpen] = useState(false);
-  if (!text) return <span style={{ color: C.muted }}>—</span>;
-  const short = text.length > 80;
-  return (
-    <div
-      style={{ maxWidth: maxW, cursor: short ? "pointer" : "default" }}
-      onClick={() => short && setOpen((o) => !o)}
-    >
-      <span style={{ color: C.text, fontSize: 12, lineHeight: 1.5 }}>
-        {open || !short ? text : text.slice(0, 80) + "…"}
-      </span>
-      {short && (
-        <span style={{ color: C.accent, fontSize: 11, marginLeft: 4 }}>
-          {open ? "less" : "more"}
-        </span>
-      )}
-    </div>
-  );
-};
-
 const LinkCell = ({ href, isLocal, C }) => {
   if (!href) return <span style={{ color: C.muted }}>—</span>;
   if (isLocal || href === "local_folder" || !href.startsWith("http")) {
@@ -278,7 +477,7 @@ const TD = ({ children, center, C }) => (
   </td>
 );
 
-// ── HTML/Table findings table — checkbox column ALWAYS present ───────────────
+// ── HTML/Table findings table ─────────────────────────────────────────────────
 const HtmlTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
   if (!rows.length)
     return (
@@ -302,19 +501,19 @@ const HtmlTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
               />
             </TH>
             {[
-              "S.No",
+              "#",
               "Crawl ID",
               "Timestamp",
               "Keyword",
               "Status",
               "Source",
               "Tag",
-              "Table No",
-              "Row No",
+              "Table",
+              "Row",
               "Source URL",
               "URL",
               "Parent URL",
-              "Description",
+              "Intelligence",
             ].map((h) => (
               <TH key={h} C={C}>
                 {h}
@@ -379,8 +578,18 @@ const HtmlTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
                   <SourceBadge source={r.source} C={C} />
                 </TD>
                 <TD C={C}>
-                  <code style={{ color: C.blue, fontSize: 11 }}>
-                    {r.tag ?? "—"}
+                  <code
+                    style={{
+                      fontFamily: "monospace",
+                      fontSize: 11,
+                      background: C.surface2,
+                      color: C.text,
+                      padding: "3px 8px",
+                      borderRadius: 4,
+                      display: "inline-block",
+                    }}
+                  >
+                    {`<${r.tag}>` ?? "—"}
                   </code>
                 </TD>
                 <TD center C={C}>
@@ -398,8 +607,14 @@ const HtmlTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
                 <TD C={C}>
                   <LinkCell href={r.parent_url} C={C} />
                 </TD>
+                {/* ── ENRICHED DESCRIPTION ── */}
                 <TD C={C}>
-                  <Cell text={r.description} maxW={280} C={C} />
+                  <IntelCard
+                    description={r.description}
+                    intel={r.intel}
+                    rawContent={r.raw_content}
+                    C={C}
+                  />
                 </TD>
               </tr>
             );
@@ -410,7 +625,7 @@ const HtmlTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
   );
 };
 
-// ── File findings table — checkbox column ALWAYS present ──────────────────────
+// ── File findings table ────────────────────────────────────────────────────────
 const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
   if (!rows.length)
     return (
@@ -419,10 +634,8 @@ const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
         Word files.
       </div>
     );
-
   const extLabel = (url) => (url || "").split(".").pop().toUpperCase();
   const allChecked = rows.length > 0 && rows.every((r) => selected.has(r._id));
-
   return (
     <div style={{ overflowX: "auto" }}>
       <table
@@ -438,7 +651,7 @@ const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
               />
             </TH>
             {[
-              "S.No",
+              "#",
               "Crawl ID",
               "Timestamp",
               "Keyword",
@@ -448,8 +661,8 @@ const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
               "Source URL",
               "File URL / Path",
               "Location",
-              "Row / Para",
-              "Content",
+              "Row",
+              "Intelligence",
             ].map((h) => (
               <TH key={h} C={C}>
                 {h}
@@ -556,8 +769,14 @@ const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
                 <TD center C={C}>
                   <span style={{ color: C.muted }}>{r.row_no ?? "—"}</span>
                 </TD>
+                {/* ── ENRICHED DESCRIPTION ── */}
                 <TD C={C}>
-                  <Cell text={r.description} maxW={300} C={C} />
+                  <IntelCard
+                    description={r.description}
+                    intel={r.intel}
+                    rawContent={r.raw_content}
+                    C={C}
+                  />
                 </TD>
               </tr>
             );
@@ -568,8 +787,8 @@ const FileTable = ({ rows, C, selected, onToggle, onToggleAll }) => {
   );
 };
 
-// ── crawl status strip ─────────────────────────────────────────────────────────
-const CrawlStrip = ({ crawlId, onDone, C }) => {
+// ── CrawlStrip ────────────────────────────────────────────────────────────────
+const CrawlStrip = ({ crawlId, onDone, C, onFilterUrl }) => {
   const [info, setInfo] = useState(null);
   useEffect(() => {
     if (!crawlId) return;
@@ -660,7 +879,6 @@ const CrawlStrip = ({ crawlId, onDone, C }) => {
           {crawlId}
         </span>
       </div>
-
       {!isFolder && info.urls?.length > 0 && (
         <div
           style={{
@@ -680,7 +898,15 @@ const CrawlStrip = ({ crawlId, onDone, C }) => {
             return (
               <div
                 key={i}
-                style={{ display: "flex", alignItems: "center", gap: 8 }}
+                onClick={() => u.status === "done" && onFilterUrl?.(u.url)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  cursor: u.status === "done" ? "pointer" : "default",
+                  padding: "2px 4px",
+                  borderRadius: 4,
+                }}
               >
                 <span
                   style={{
@@ -702,9 +928,9 @@ const CrawlStrip = ({ crawlId, onDone, C }) => {
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
-                    transition: "color .3s",
                   }}
                 >
+                  {u.status === "done" ? "✓ " : ""}
                   {u.url}
                 </span>
                 {u.status === "done" && (
@@ -716,7 +942,7 @@ const CrawlStrip = ({ crawlId, onDone, C }) => {
                       flexShrink: 0,
                     }}
                   >
-                    ✓ {u.findings_count} found
+                    {u.findings_count} found · filter →
                   </span>
                 )}
               </div>
@@ -728,7 +954,7 @@ const CrawlStrip = ({ crawlId, onDone, C }) => {
   );
 };
 
-// ── keyword chip list ──────────────────────────────────────────────────────────
+// ── keyword helpers ────────────────────────────────────────────────────────────
 const KeywordList = ({
   keywords,
   onAdd,
@@ -785,7 +1011,6 @@ const WebCrawlPanel = ({ onCrawlStart, C }) => {
     setSharedKeywords((k) => k.map((x, j) => (j === i ? v : x)));
   const removeSharedKw = (i) =>
     setSharedKeywords((k) => k.filter((_, j) => j !== i));
-
   const addTarget = () =>
     setTargets((t) => [...t, { url: "", extraKeywords: [], showExtra: false }]);
   const removeTarget = (i) => setTargets((t) => t.filter((_, j) => j !== i));
@@ -845,10 +1070,9 @@ const WebCrawlPanel = ({ onCrawlStart, C }) => {
       !sharedClean.length &&
       !validTargets.some((t) => t.extraKeywords.some((k) => k.trim()))
     ) {
-      alert("Add at least one keyword (shared or per-URL)");
+      alert("Add at least one keyword");
       return;
     }
-
     setLoading(true);
     try {
       const r = await fetch(`${API}/crawl`, {
@@ -864,13 +1088,13 @@ const WebCrawlPanel = ({ onCrawlStart, C }) => {
       });
       const d = await r.json();
       if (!r.ok) {
-        alert(d.detail || "Failed to start crawl");
+        alert(d.detail || "Failed");
         setLoading(false);
         return;
       }
       onCrawlStart?.(d.crawl_id);
     } catch (e) {
-      alert("Failed to start crawl: " + e.message);
+      alert("Failed: " + e.message);
     }
     setLoading(false);
   };
@@ -962,7 +1186,6 @@ const WebCrawlPanel = ({ onCrawlStart, C }) => {
             C={C}
             style={{ marginBottom: 8 }}
           />
-
           {!target.showExtra ? (
             <button
               onClick={() => toggleExtra(i)}
@@ -1013,7 +1236,6 @@ const WebCrawlPanel = ({ onCrawlStart, C }) => {
       >
         + Add another URL
       </button>
-
       <button
         onClick={handleCrawl}
         disabled={loading}
@@ -1050,7 +1272,6 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
   const setKw = (i, v) =>
     setKeywords((k) => k.map((x, j) => (j === i ? v : x)));
   const removeKw = (i) => setKeywords((k) => k.filter((_, j) => j !== i));
-
   const handleFolderSelect = (e) =>
     setSelectedFiles(Array.from(e.target.files || []));
 
@@ -1130,7 +1351,6 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
           Server path
         </Pill>
       </div>
-
       <div
         style={{
           background: C.bg,
@@ -1144,7 +1364,7 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
           <>
             <div style={{ color: C.muted, fontSize: 11, marginBottom: 8 }}>
               Select a folder — every PDF, Excel, CSV, and Word file inside it
-              (including subfolders) will be scanned.
+              will be scanned.
             </div>
             <input
               ref={fileInputRef}
@@ -1182,7 +1402,7 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
         ) : (
           <>
             <div style={{ color: C.muted, fontSize: 11, marginBottom: 8 }}>
-              Path to a folder on the server/machine running this API.
+              Path to a folder on the server running this API.
             </div>
             <Input
               placeholder="/data/regulatory_docs"
@@ -1192,7 +1412,6 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
             />
           </>
         )}
-
         <div style={{ color: C.muted, fontSize: 11, margin: "12px 0 6px" }}>
           Keywords
         </div>
@@ -1204,7 +1423,6 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
           C={C}
         />
       </div>
-
       <button
         onClick={mode === "upload" ? handleUploadScan : handlePathScan}
         disabled={loading}
@@ -1228,11 +1446,10 @@ const FolderScanPanel = ({ onCrawlStart, C }) => {
   );
 };
 
-// ── sidebar ───────────────────────────────────────────────────────────────────
+// ── Sidebar ───────────────────────────────────────────────────────────────────
 const Sidebar = ({ onCrawlStart, C, collapsed, onToggleCollapse }) => {
   const [sourceTab, setSourceTab] = useState("web");
   if (collapsed) return null;
-
   return (
     <aside
       style={{
@@ -1290,7 +1507,6 @@ const Sidebar = ({ onCrawlStart, C, collapsed, onToggleCollapse }) => {
           ⟨⟨
         </IconBtn>
       </div>
-
       <div style={{ display: "flex", padding: "12px 16px 0", gap: 6 }}>
         <Pill
           active={sourceTab === "web"}
@@ -1307,8 +1523,7 @@ const Sidebar = ({ onCrawlStart, C, collapsed, onToggleCollapse }) => {
           Folder Scan
         </Pill>
       </div>
-
-      <div style={{ flex: 1, overflowY: "auto", padding: "16px 16px 16px" }}>
+      <div style={{ flex: 1, overflowY: "auto", padding: "16px" }}>
         {sourceTab === "web" ? (
           <WebCrawlPanel onCrawlStart={onCrawlStart} C={C} />
         ) : (
@@ -1319,7 +1534,7 @@ const Sidebar = ({ onCrawlStart, C, collapsed, onToggleCollapse }) => {
   );
 };
 
-// ── pagination ────────────────────────────────────────────────────────────────
+// ── Pagination ────────────────────────────────────────────────────────────────
 const Pagination = ({ skip, limit, total, onChange, C }) => {
   const page = Math.floor(skip / limit) + 1;
   const pages = Math.ceil(total / limit);
@@ -1361,7 +1576,7 @@ const Pagination = ({ skip, limit, total, onChange, C }) => {
   );
 };
 
-// ── selection toolbar — appears whenever 1+ rows are ticked, persists globally ─
+// ── Selection Toolbar ─────────────────────────────────────────────────────────
 const SelectionToolbar = ({
   C,
   count,
@@ -1408,7 +1623,6 @@ const SelectionToolbar = ({
         >
           Clear selection
         </button>
-
         <button
           onClick={onKeepSelected}
           disabled={busy}
@@ -1428,7 +1642,6 @@ const SelectionToolbar = ({
         >
           Keep selected — delete rest in view
         </button>
-
         <button
           onClick={onDeleteSelected}
           disabled={busy}
@@ -1444,7 +1657,6 @@ const SelectionToolbar = ({
             fontWeight: 600,
             opacity: busy ? 0.6 : 1,
           }}
-          title="Deletes exactly the selected rows, wherever they are"
         >
           Delete selected
         </button>
@@ -1453,7 +1665,7 @@ const SelectionToolbar = ({
   );
 };
 
-// ── main app ──────────────────────────────────────────────────────────────────
+// ── Main App ──────────────────────────────────────────────────────────────────
 export default function App() {
   const [themeMode, setThemeMode] = useState("dark");
   const C = THEMES[themeMode];
@@ -1473,11 +1685,9 @@ export default function App() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [filterOrigin, setFilterOrigin] = useState("");
+  const [filterSourceUrl, setFilterSourceUrl] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // ── persistent selection — separate sets per tab so html and file
-  // selections don't collide, but each set survives pagination/filter
-  // changes and even switching tabs and back ──────────────────────────────────
   const [selectedHtmlIds, setSelectedHtmlIds] = useState(new Set());
   const [selectedFileIds, setSelectedFileIds] = useState(new Set());
   const [actionBusy, setActionBusy] = useState(false);
@@ -1485,18 +1695,18 @@ export default function App() {
   const selectedIds = tab === "html" ? selectedHtmlIds : selectedFileIds;
   const setSelectedIds =
     tab === "html" ? setSelectedHtmlIds : setSelectedFileIds;
-
   const LIMIT = 100;
 
   const fetchHtml = useCallback(
     async (skip = 0) => {
       setLoading(true);
       try {
-        const params = new URLSearchParams({ limit: LIMIT, skip });
-        if (filterKw) params.set("keyword", filterKw);
-        if (dateFrom) params.set("date_from", dateFrom);
-        if (dateTo) params.set("date_to", dateTo);
-        const r = await fetch(`${API}/findings?${params}`);
+        const p = new URLSearchParams({ limit: LIMIT, skip });
+        if (filterKw) p.set("keyword", filterKw);
+        if (dateFrom) p.set("date_from", dateFrom);
+        if (dateTo) p.set("date_to", dateTo);
+        if (filterSourceUrl) p.set("source_url", filterSourceUrl);
+        const r = await fetch(`${API}/findings?${p}`);
         const d = await r.json();
         setHtmlData(d.results ?? []);
         setHtmlTotal(d.total ?? 0);
@@ -1504,19 +1714,20 @@ export default function App() {
       } catch {}
       setLoading(false);
     },
-    [filterKw, dateFrom, dateTo],
+    [filterKw, dateFrom, dateTo, filterSourceUrl],
   );
 
   const fetchFiles = useCallback(
     async (skip = 0) => {
       setLoading(true);
       try {
-        const params = new URLSearchParams({ limit: LIMIT, skip });
-        if (filterKw) params.set("keyword", filterKw);
-        if (dateFrom) params.set("date_from", dateFrom);
-        if (dateTo) params.set("date_to", dateTo);
-        if (filterOrigin) params.set("origin", filterOrigin);
-        const r = await fetch(`${API}/file-findings?${params}`);
+        const p = new URLSearchParams({ limit: LIMIT, skip });
+        if (filterKw) p.set("keyword", filterKw);
+        if (dateFrom) p.set("date_from", dateFrom);
+        if (dateTo) p.set("date_to", dateTo);
+        if (filterOrigin) p.set("origin", filterOrigin);
+        if (filterSourceUrl) p.set("source_url", filterSourceUrl);
+        const r = await fetch(`${API}/file-findings?${p}`);
         const d = await r.json();
         setFileData(d.results ?? []);
         setFileTotal(d.total ?? 0);
@@ -1524,7 +1735,7 @@ export default function App() {
       } catch {}
       setLoading(false);
     },
-    [filterKw, dateFrom, dateTo, filterOrigin],
+    [filterKw, dateFrom, dateTo, filterOrigin, filterSourceUrl],
   );
 
   useEffect(() => {
@@ -1539,24 +1750,21 @@ export default function App() {
     fetchFiles(0);
   };
 
-  const currentRows = tab === "html" ? htmlData : fileData;
-
   const toggleOne = (id) =>
     setSelectedIds((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
     });
   const toggleAll = (rows) =>
     setSelectedIds((prev) => {
-      const allChecked = rows.every((r) => prev.has(r._id));
-      const next = new Set(prev);
-      rows.forEach((r) => (allChecked ? next.delete(r._id) : next.add(r._id)));
-      return next;
+      const allCk = rows.every((r) => prev.has(r._id));
+      const n = new Set(prev);
+      rows.forEach((r) => (allCk ? n.delete(r._id) : n.add(r._id)));
+      return n;
     });
   const clearSelection = () => setSelectedIds(new Set());
 
-  // "Delete selected" — exactly the ticked ids, wherever/whenever they were ticked
   const handleDeleteSelected = async () => {
     if (!selectedIds.size) return;
     if (
@@ -1581,8 +1789,6 @@ export default function App() {
     setActionBusy(false);
   };
 
-  // "Keep selected" — deletes everything matching the CURRENT filter except
-  // the ticked ids. The current filter (keyword/date/origin) becomes "scope".
   const handleKeepSelected = async () => {
     if (!selectedIds.size) return;
     const total = tab === "html" ? htmlTotal : fileTotal;
@@ -1593,12 +1799,10 @@ export default function App() {
     }
     if (
       !window.confirm(
-        `This will delete ${toDelete} row(s) that match your current filter ` +
-          `but are NOT selected. The ${selectedIds.size} selected row(s) will be kept. Continue?`,
+        `This will delete ${toDelete} row(s) matching your filter but NOT selected. The ${selectedIds.size} selected row(s) will be kept. Continue?`,
       )
     )
       return;
-
     setActionBusy(true);
     try {
       await fetch(`${API}/findings/bulk-keep`, {
@@ -1612,6 +1816,7 @@ export default function App() {
             date_from: dateFrom || null,
             date_to: dateTo || null,
             origin: tab === "files" ? filterOrigin || null : null,
+            source_url: filterSourceUrl || null,
           },
         }),
       });
@@ -1665,6 +1870,7 @@ export default function App() {
           minWidth: 0,
         }}
       >
+        {/* header */}
         <div
           style={{
             padding: "14px 24px",
@@ -1697,6 +1903,29 @@ export default function App() {
             <span style={{ color: C.accent }}> Dashboard</span>
           </h1>
 
+          {/* ── Intel legend ── */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              marginLeft: 12,
+            }}
+          >
+            <div
+              style={{
+                width: 10,
+                height: 10,
+                borderRadius: 2,
+                background: C.intelBorder,
+                opacity: 0.8,
+              }}
+            />
+            <span style={{ fontSize: 11, color: C.muted }}>
+              AI-enriched findings
+            </span>
+          </div>
+
           <div
             style={{
               marginLeft: "auto",
@@ -1713,7 +1942,6 @@ export default function App() {
               C={C}
               style={{ width: 140 }}
             />
-
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <span style={{ color: C.muted, fontSize: 11 }}>From</span>
               <Input
@@ -1734,7 +1962,6 @@ export default function App() {
                 style={{ width: 130 }}
               />
             </div>
-
             {tab === "files" && (
               <select
                 value={filterOrigin}
@@ -1754,7 +1981,6 @@ export default function App() {
                 <option value="folder">Folder only</option>
               </select>
             )}
-
             <button
               onClick={() => {
                 fetchHtml(0);
@@ -1774,7 +2000,6 @@ export default function App() {
             >
               Apply
             </button>
-
             <IconBtn
               onClick={() =>
                 setThemeMode((m) => (m === "dark" ? "light" : "dark"))
@@ -1789,10 +2014,61 @@ export default function App() {
 
         <div style={{ padding: "12px 24px 0", flexShrink: 0 }}>
           {crawlId && (
-            <CrawlStrip crawlId={crawlId} onDone={handleCrawlDone} C={C} />
+            <CrawlStrip
+              crawlId={crawlId}
+              onDone={handleCrawlDone}
+              C={C}
+              onFilterUrl={(url) => setFilterSourceUrl(url)}
+            />
+          )}
+          {filterSourceUrl && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                background: C.accentLo,
+                border: `1px solid ${C.accent}40`,
+                borderRadius: 8,
+                padding: "8px 14px",
+                marginBottom: 12,
+              }}
+            >
+              <span style={{ color: C.accent, fontSize: 12, fontWeight: 600 }}>
+                Filtered to URL:
+              </span>
+              <span
+                style={{
+                  color: C.text,
+                  fontSize: 12,
+                  fontFamily: "monospace",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  maxWidth: 400,
+                }}
+              >
+                {filterSourceUrl}
+              </span>
+              <button
+                onClick={() => setFilterSourceUrl("")}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: C.muted,
+                  cursor: "pointer",
+                  fontSize: 12,
+                  marginLeft: "auto",
+                  fontFamily: "inherit",
+                }}
+              >
+                ✕ clear
+              </button>
+            </div>
           )}
         </div>
 
+        {/* stats */}
         <div
           style={{
             display: "flex",
@@ -1848,6 +2124,7 @@ export default function App() {
           ))}
         </div>
 
+        {/* tab bar */}
         <div
           style={{
             display: "flex",
@@ -1882,7 +2159,6 @@ export default function App() {
               {fileTotal}
             </span>
           </Pill>
-
           {(selectedHtmlIds.size > 0 || selectedFileIds.size > 0) && (
             <span style={{ color: C.muted, fontSize: 11, marginLeft: 4 }}>
               {selectedHtmlIds.size > 0 &&
@@ -1892,7 +2168,6 @@ export default function App() {
                 `${selectedFileIds.size} selected in Files`}
             </span>
           )}
-
           {loading && (
             <span style={{ color: C.muted, fontSize: 12, marginLeft: "auto" }}>
               Loading…
@@ -1909,6 +2184,7 @@ export default function App() {
           onDeleteSelected={handleDeleteSelected}
         />
 
+        {/* table */}
         <div
           style={{
             flex: 1,
